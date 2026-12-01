@@ -15,6 +15,7 @@ CREATE TABLE IF NOT EXISTS projekti (
 );
 
 -- evidencija pregleda po projektu
+-- (prosledjena_otvaranja i prosledjivanja se više ne koriste)
 CREATE TABLE IF NOT EXISTS pregledi (
   folder_id TEXT PRIMARY KEY,
   otvaranja INTEGER NOT NULL DEFAULT 0,
@@ -23,7 +24,31 @@ CREATE TABLE IF NOT EXISTS pregledi (
   poslednje TEXT
 );
 
--- oznake (zahtevi za izmenu) na renderima i stranama PDF-a
+-- različiti posetioci: jedan red = jedan uređaj (anonimna oznaka iz pregledača)
+CREATE TABLE IF NOT EXISTS posetioci (
+  folder_id TEXT NOT NULL,
+  uredjaj TEXT NOT NULL,
+  prvi TEXT NOT NULL,
+  poslednji TEXT NOT NULL,
+  PRIMARY KEY (folder_id, uredjaj)
+);
+
+-- keš spiska fajlova projekta sa OneDrive-a (osvežava se u pozadini)
+CREATE TABLE IF NOT EXISTS kes_projekata (
+  folder_id TEXT PRIMARY KEY,
+  podaci TEXT NOT NULL,
+  vreme INTEGER NOT NULL
+);
+
+-- uređaji na kojima se Zoran prijavio Microsoft nalogom (čuva se samo heš ključa)
+CREATE TABLE IF NOT EXISTS sesije (
+  hes TEXT PRIMARY KEY,
+  napravljena TEXT NOT NULL,
+  poslednja TEXT
+);
+
+-- oznake (zahtevi za izmenu) na renderima i stranama PDF-a: više se ne prikazuju,
+-- tabela ostaje zbog starih podataka
 -- koordinate su delovi širine/visine slike ili strane (0 do 1)
 CREATE TABLE IF NOT EXISTS oznake (
   id INTEGER PRIMARY KEY AUTOINCREMENT,

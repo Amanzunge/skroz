@@ -4,23 +4,27 @@
 
    Rute:
      GET  /projekat?p=TOKEN                 sadržaj jednog projekta (za investitora)
-     GET  /fajl?p=TOKEN&id=ID&v=VERZIJA     fajl iz projekta (slika, panorama, PDF)
-     GET  /slicica?p=TOKEN&id=ID&v=VERZIJA  mala slika (prva strana PDF-a, render…)
+     GET  /fajl?p=TOKEN&id=ID&v=VERZIJA     fajl iz projekta (slika, panorama, PDF), u punom kvalitetu
+     GET  /slicica?p=TOKEN&id=ID&v=VERZIJA&s=mala|srednja|velika|najveca   umanjena slika (400-2560 px)
      POST /otpremi?p=TOKEN&ime=IME          fotografija investitora → folder ON SITE
-     POST /pregled?p=TOKEN&f=1              jedno otvaranje stranice (f=1: preko prosleđenog linka)
-     POST /prosledjeno?p=TOKEN&kanal=…      investitor je prosledio link
-     GET  /oznake?p=TOKEN                   sve oznake (zahtevi za izmenu) projekta
-     POST /oznake?p=TOKEN                   nova oznaka
-     POST /oznake/status?p=TOKEN&id=&status=  rešeno / za izmenu (samo Zoran, X-Kljuc)
-     POST /oznake/obrisi?p=TOKEN&id=&kljuc=   brisanje (onaj ko je napravio ili Zoran)
-     GET  /admin/stanje?k=KLJUC             veza sa OneDrive-om i spisak projekata
-     POST /admin/novi-link?k=KLJUC&folder=  novi tajni link za projekat (stari prestaje da važi)
-     GET  /auth/pocetak?k=KLJUC             Zoranova prijava u Microsoft (jednom)
+     POST /pregled?p=TOKEN&u=UREDJAJ        jedno otvaranje stranice (u: anonimna oznaka uređaja)
+     GET  /admin/stanje                     veza sa OneDrive-om i spisak projekata
+     POST /admin/novi-link?folder=          novi tajni link za projekat (stari prestaje da važi)
+     POST /admin/odjava                     odjava ovog uređaja sa upravljanja
+     GET  /auth/pocetak?k=KLJUC             povezivanje OneDrive-a (Zoran, jednom)
+     GET  /auth/prijava                     Zoranova prijava na upravljanje Microsoft nalogom
      GET  /auth/povratak                    Microsoft vraća ovde posle prijave
+
+   Upravljanje traži ključ (zaglavlje X-Kljuc ili ?k=): glavni ključ ili
+   ključ uređaja koji se dobija prijavom Microsoft nalogom vlasnika OneDrive-a.
    ========================================================================== */
 
 const GRAPH = "https://graph.microsoft.com/v1.0";
 const OVLASCENJA = "offline_access Files.ReadWrite User.Read";
+const PRIJAVA_OVLASCENJA = "openid profile User.Read";
+const POLJA = "id,name,folder,file,size,lastModifiedDateTime,eTag,cTag,image,webUrl";
+const SVEZE_MS = 3 * 60 * 1000; // spisak fajlova projekta je svež 3 minuta, posle se osvežava u pozadini
+const VELICINE = { mala: "c400x400", srednja: "c1000x1000", velika: "c1600x1600", najveca: "c2560x2560" };
 
 class Greska extends Error {
   constructor(status, poruka) {
@@ -47,21 +51,19 @@ export default {
 async function ruta(req, url, env, ctx) {
   const put = url.pathname.replace(/\/+$/, "") || "/";
   const get = req.method === "GET" || req.method === "HEAD";
+  const post = req.method === "POST";
 
   if (put === "/") return new Response("skro.z server radi.", { headers: { "Content-Type": "text/plain; charset=utf-8" } });
-  if (put === "/projekat" && get) return projekat(url, env);
-  if (put === "/fajl" && get) return fajl(req, url, env, ctx, false);
-  if (put === "/slicica" && get) return fajl(req, url, env, ctx, true);
-  if (put === "/otpremi" && req.method === "POST") return otpremi(req, url, env);
-  if (put === "/pregled" && req.method === "POST") return pregled(url, env);
-  if (put === "/prosledjeno" && req.method === "POST") return prosledjeno(url, env);
-  if (put === "/oznake" && get) return oznakeLista(url, env);
-  if (put === "/oznake" && req.method === "POST") return oznakaNova(req, url, env);
-  if (put === "/oznake/status" && req.method === "POST") return oznakaStatus(req, url, env);
-  if (put === "/oznake/obrisi" && req.method === "POST") return oznakaObrisi(req, url, env);
-  if (put === "/admin/stanje" && get) return adminStanje(req, url, env);
-  if (put === "/admin/novi-link" && req.method === "POST") return adminNoviLink(req, url, env);
+  if (put === "/projekat" && get) return projekat(url, env, ctx);
+  if (put === "/fajl" && get) return fajl(url, env, ctx, false);
+  if (put === "/slicica" && get) return fajl(url, env, ctx, true);
+  if (put === "/otpremi" && post) return otpremi(req, url, env);
+  if (put === "/pregled" && post) return pregled(url, env);
+  if (put === "/admin/stanje" && get) return adminStanje(req, url, env, ctx);
+  if (put === "/admin/novi-link" && post) return adminNoviLink(req, url, env);
+  if (put === "/admin/odjava" && post) return adminOdjava(req, url, env);
   if (put === "/auth/pocetak" && get) return authPocetak(req, url, env);
+  if (put === "/auth/prijava" && get) return authPrijava(url, env);
   if (put === "/auth/povratak" && get) return authPovratak(url, env);
   throw new Greska(404, "Ne postoji.");
 }
@@ -86,20 +88,30 @@ function cors(odgovor, env, origin) {
   return o;
 }
 
+const enc = encodeURIComponent;
+
 function nasumicno(duzina = 22) {
   const znaci = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
   const bajtovi = crypto.getRandomValues(new Uint8Array(duzina));
   return [...bajtovi].map((b) => znaci[b % znaci.length]).join("");
 }
 
-function proveriAdmina(req, url, env) {
-  const kljuc = req.headers.get("X-Kljuc") || url.searchParams.get("k") || "";
-  if (!env.ADMIN_KLJUC || kljuc.length < 16 || kljuc !== env.ADMIN_KLJUC) throw new Greska(401, "Pogrešan ključ.");
+async function hes(tekst) {
+  const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(tekst));
+  return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-function jeAdmin(req, url, env) {
+// glavni ključ ili ključ uređaja posle prijave Microsoft nalogom
+async function jeAdmin(req, url, env) {
   const kljuc = req.headers.get("X-Kljuc") || url.searchParams.get("k") || "";
-  return !!env.ADMIN_KLJUC && kljuc.length >= 16 && kljuc === env.ADMIN_KLJUC;
+  if (kljuc.length < 16) return false;
+  if (env.ADMIN_KLJUC && kljuc === env.ADMIN_KLJUC) return true;
+  const red = await env.DB.prepare("SELECT hes FROM sesije WHERE hes = ?").bind(await hes(kljuc)).first();
+  return !!red;
+}
+
+async function proveriAdmina(req, url, env) {
+  if (!(await jeAdmin(req, url, env))) throw new Greska(401, "Pogrešan ključ.");
 }
 
 async function procitaj(env, kljuc) {
@@ -125,7 +137,7 @@ function normalizuj(t) {
 // redosled po imenu, sa brojevima kao brojevima (Pogled 2 pre Pogled 10)
 const poredi = new Intl.Collator("sr", { numeric: true, sensitivity: "base" }).compare;
 
-/* ---------- Microsoft prijava i tokeni ---------- */
+/* ---------- Microsoft: veza sa OneDrive-om i tokeni ---------- */
 
 function msAdresa(env, put) {
   return `https://login.microsoftonline.com/${env.MS_TENANT || "common"}/oauth2/v2.0/${put}`;
@@ -135,7 +147,7 @@ function povratnaAdresa(url) {
 }
 
 async function authPocetak(req, url, env) {
-  proveriAdmina(req, url, env);
+  await proveriAdmina(req, url, env);
   if (!env.MS_KLIJENT) throw new Greska(500, "Microsoft aplikacija još nije podešena.");
   const stanje = nasumicno(24);
   await upisi(env, "auth_stanje", JSON.stringify({ stanje, vreme: Date.now() }));
@@ -152,9 +164,11 @@ async function authPocetak(req, url, env) {
 }
 
 async function authPovratak(url, env) {
+  const stanje = url.searchParams.get("state") || "";
+  if (stanje.startsWith("prijava.")) return prijavaPovratak(url, env, stanje);
+
   const nazad = (status) => Response.redirect(`${env.SAJT}/admin.html?veza=${status}`, 302);
   const sacuvano = JSON.parse((await procitaj(env, "auth_stanje")) || "{}");
-  const stanje = url.searchParams.get("state");
   if (!stanje || stanje !== sacuvano.stanje || Date.now() - sacuvano.vreme > 15 * 60 * 1000) return nazad("isteklo");
   if (url.searchParams.get("error")) return nazad("odbijeno");
   await upisi(env, "auth_stanje", "{}");
@@ -165,12 +179,18 @@ async function authPovratak(url, env) {
     redirect_uri: povratnaAdresa(url),
   });
   if (!tokeni) return nazad("greska");
-  const ja = await fetch(`${GRAPH}/me?$select=displayName,userPrincipalName,mail`, {
+  const ja = await fetch(`${GRAPH}/me?$select=id,displayName,userPrincipalName,mail`, {
     headers: { Authorization: `Bearer ${tokeni.access_token}` },
   }).then((r) => (r.ok ? r.json() : {}));
   await upisi(env, "ms_nalog", ja.mail || ja.userPrincipalName || ja.displayName || "");
+  if (ja.id) await upisi(env, "ms_vlasnik", ja.id);
+  await env.DB.prepare("DELETE FROM kes_projekata").run();
   return nazad("ok");
 }
+
+// access token se pamti i u memoriji, da se baza ne čita pri svakom pozivu
+let msToken = null;
+let osvezavanje = null;
 
 async function zatraziTokene(env, parametri) {
   const telo = new URLSearchParams({ client_id: env.MS_KLIJENT, client_secret: env.MS_TAJNA || "", scope: OVLASCENJA, ...parametri });
@@ -184,31 +204,47 @@ async function zatraziTokene(env, parametri) {
     return null;
   }
   const t = await r.json();
+  const istice = Date.now() + (Number(t.expires_in) || 3600) * 1000;
   await upisi(env, "ms_access", t.access_token);
-  await upisi(env, "ms_istice", String(Date.now() + (Number(t.expires_in) || 3600) * 1000));
+  await upisi(env, "ms_istice", String(istice));
   if (t.refresh_token) await upisi(env, "ms_refresh", t.refresh_token);
+  msToken = { token: t.access_token, istice };
   return t;
 }
 
 async function pristupniToken(env, osvezi = false) {
   if (!osvezi) {
+    if (msToken && msToken.istice - 120000 > Date.now()) return msToken.token;
     const token = await procitaj(env, "ms_access");
     const istice = Number(await procitaj(env, "ms_istice")) || 0;
-    if (token && istice - 120000 > Date.now()) return token;
+    if (token && istice - 120000 > Date.now()) {
+      msToken = { token, istice };
+      return token;
+    }
   }
-  const refresh = await procitaj(env, "ms_refresh");
-  if (!refresh) throw new Greska(503, "OneDrive još nije povezan.");
-  const t = await zatraziTokene(env, { grant_type: "refresh_token", refresh_token: refresh });
-  if (!t) throw new Greska(503, "Veza sa OneDrive-om je istekla. Potrebno je ponovo se prijaviti.");
-  return t.access_token;
+  // jedno osvežavanje u isto vreme, i kad više zahteva stigne zajedno
+  osvezavanje ??= (async () => {
+    try {
+      const refresh = await procitaj(env, "ms_refresh");
+      if (!refresh) throw new Greska(503, "OneDrive još nije povezan.");
+      const t = await zatraziTokene(env, { grant_type: "refresh_token", refresh_token: refresh });
+      if (!t) throw new Greska(503, "Veza sa OneDrive-om je istekla. Potrebno je ponovo se prijaviti.");
+      return t.access_token;
+    } finally {
+      osvezavanje = null;
+    }
+  })();
+  return osvezavanje;
 }
 
 async function graph(env, put, opcije = {}) {
+  const adresa = put.startsWith("http") ? put : GRAPH + put;
   let token = await pristupniToken(env);
-  let r = await fetch(put.startsWith("http") ? put : GRAPH + put, { ...opcije, headers: { ...(opcije.headers || {}), Authorization: `Bearer ${token}` } });
+  let r = await fetch(adresa, { ...opcije, headers: { ...(opcije.headers || {}), Authorization: `Bearer ${token}` } });
   if (r.status === 401) {
+    msToken = null;
     token = await pristupniToken(env, true);
-    r = await fetch(put.startsWith("http") ? put : GRAPH + put, { ...opcije, headers: { ...(opcije.headers || {}), Authorization: `Bearer ${token}` } });
+    r = await fetch(adresa, { ...opcije, headers: { ...(opcije.headers || {}), Authorization: `Bearer ${token}` } });
   }
   return r;
 }
@@ -224,8 +260,7 @@ async function graphJson(env, put) {
 }
 
 async function svaDeca(env, folderId) {
-  const polja = "id,name,folder,file,size,lastModifiedDateTime,eTag,cTag,image";
-  let put = `/me/drive/items/${encodeURIComponent(folderId)}/children?$select=${polja}&$top=200`;
+  let put = `/me/drive/items/${enc(folderId)}/children?$select=${POLJA}&$top=200`;
   const sve = [];
   while (put) {
     const strana = await graphJson(env, put);
@@ -236,10 +271,84 @@ async function svaDeca(env, folderId) {
   return sve;
 }
 
+/* ---------- Zoranova prijava na upravljanje (Microsoft nalog) ---------- */
+
+async function authPrijava(url, env) {
+  if (!env.MS_KLIJENT) throw new Greska(500, "Microsoft aplikacija još nije podešena.");
+  const stanje = "prijava." + nasumicno(24);
+  await env.DB.prepare("DELETE FROM podesavanja WHERE kljuc LIKE 'prijava:%' AND CAST(vrednost AS INTEGER) < ?")
+    .bind(Date.now() - 15 * 60 * 1000).run();
+  await upisi(env, "prijava:" + stanje, String(Date.now()));
+  const p = new URLSearchParams({
+    client_id: env.MS_KLIJENT,
+    response_type: "code",
+    redirect_uri: povratnaAdresa(url),
+    response_mode: "query",
+    scope: PRIJAVA_OVLASCENJA,
+    state: stanje,
+    prompt: "select_account",
+  });
+  return Response.redirect(`${msAdresa(env, "authorize")}?${p}`, 302);
+}
+
+// ID Microsoft naloga čiji je OneDrive povezan (samo taj nalog sme na upravljanje)
+async function vlasnikOneDrivea(env) {
+  const id = await procitaj(env, "ms_vlasnik");
+  if (id) return id;
+  if (!(await procitaj(env, "ms_refresh"))) return null;
+  const ja = await graphJson(env, "/me?$select=id");
+  if (!ja || !ja.id) return null;
+  await upisi(env, "ms_vlasnik", ja.id);
+  return ja.id;
+}
+
+async function prijavaPovratak(url, env, stanje) {
+  const nazad = (status) => Response.redirect(`${env.SAJT}/admin.html?prijava=${status}`, 302);
+  const vreme = Number(await procitaj(env, "prijava:" + stanje)) || 0;
+  if (!vreme || Date.now() - vreme > 15 * 60 * 1000) return nazad("isteklo");
+  await env.DB.prepare("DELETE FROM podesavanja WHERE kljuc = ?").bind("prijava:" + stanje).run();
+  if (url.searchParams.get("error")) return nazad("otkazano");
+
+  const r = await fetch(msAdresa(env, "token"), {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      client_id: env.MS_KLIJENT,
+      client_secret: env.MS_TAJNA || "",
+      scope: PRIJAVA_OVLASCENJA,
+      grant_type: "authorization_code",
+      code: url.searchParams.get("code") || "",
+      redirect_uri: povratnaAdresa(url),
+    }),
+  });
+  if (!r.ok) {
+    console.error("Prijava, token:", r.status, await r.text());
+    return nazad("greska");
+  }
+  const t = await r.json();
+  const ja = await fetch(`${GRAPH}/me?$select=id`, { headers: { Authorization: `Bearer ${t.access_token}` } })
+    .then((o) => (o.ok ? o.json() : null));
+  let vlasnik = null;
+  try { vlasnik = await vlasnikOneDrivea(env); } catch (e) {}
+  if (!ja || !ja.id || !vlasnik || ja.id !== vlasnik) return nazad("odbijeno");
+
+  const kljuc = nasumicno(40);
+  const sada = new Date().toISOString();
+  await env.DB.prepare("INSERT INTO sesije (hes, napravljena, poslednja) VALUES (?, ?, ?)").bind(await hes(kljuc), sada, sada).run();
+  // ključ ide u deo adrese posle #, koji se ne šalje nijednom serveru
+  return Response.redirect(`${env.SAJT}/admin.html#prijava=${kljuc}`, 302);
+}
+
+async function adminOdjava(req, url, env) {
+  const kljuc = req.headers.get("X-Kljuc") || url.searchParams.get("k") || "";
+  if (kljuc) await env.DB.prepare("DELETE FROM sesije WHERE hes = ?").bind(await hes(kljuc)).run();
+  return json({ ok: true });
+}
+
 /* ---------- projekti ---------- */
 
 async function folderiProjekata(env) {
-  const koren = await graphJson(env, `/me/drive/root:/${encodeURIComponent(env.KOREN)}?$select=id,name`);
+  const koren = await graphJson(env, `/me/drive/root:/${enc(env.KOREN)}?$select=id,name`);
   if (!koren) return { koren: null, folderi: [] };
   const deca = await svaDeca(env, koren.id);
   return { koren, folderi: deca.filter((d) => d.folder) };
@@ -252,15 +361,18 @@ async function projekatPoTokenu(env, token) {
   return red.folder_id;
 }
 
+// folder čije ime počinje sa _ je interni i ne prikazuje se investitoru
+const interni = (ime) => String(ime || "").trim().startsWith("_");
+
 function vrstaFoldera(ime) {
   const n = normalizuj(ime);
   if (n.includes("360") || n.includes("panoram")) return "panorame";
   if (n.includes("render")) return "renderi";
   if (n.includes("dokument")) return "dokumentacija";
   if (n.replace(/[\s_-]/g, "").includes("onsite")) return "onsite";
-  return "ostalo";
+  return "folder"; // ostali folderi: posebna sekcija sa imenom foldera
 }
-const REDOSLED = { renderi: 1, panorame: 2, dokumentacija: 3, onsite: 4, ostalo: 5 };
+const REDOSLED = { renderi: 1, panorame: 2, dokumentacija: 3, folder: 4, onsite: 5, ostalo: 6 };
 
 function vrstaFajla(f) {
   const ime = f.name.toLowerCase();
@@ -283,6 +395,7 @@ function stavka(f) {
     ime: f.name,
     naziv: f.name.replace(/\.[^.]+$/, ""),
     vrsta: vrstaFajla(f),
+    tip: (f.file && f.file.mimeType) || undefined,
     velicina: f.size || 0,
     izmenjen: f.lastModifiedDateTime,
     v: verzija(f),
@@ -291,60 +404,120 @@ function stavka(f) {
   };
 }
 
-async function projekat(url, env) {
-  const folderId = await projekatPoTokenu(env, url.searchParams.get("p"));
-  const folder = await graphJson(env, `/me/drive/items/${encodeURIComponent(folderId)}?$select=id,name,lastModifiedDateTime`);
+// ceo spisak projekta sa OneDrive-a: dva kruga poziva (folder, pa svi podfolderi odjednom)
+async function ucitajProjekat(env, folderId) {
+  const [folder, deca] = await Promise.all([
+    graphJson(env, `/me/drive/items/${enc(folderId)}?$select=id,name,lastModifiedDateTime,webUrl`),
+    svaDeca(env, folderId),
+  ]);
   if (!folder) throw new Greska(404, "Projekat više ne postoji.");
 
-  const deca = await svaDeca(env, folderId);
-  const sekcije = [];
-  const fajloviUKorenu = deca.filter((d) => d.file);
-  for (const pod of deca.filter((d) => d.folder).sort((a, b) => poredi(a.name, b.name))) {
-    const fajlovi = (await svaDeca(env, pod.id)).filter((d) => d.file).sort((a, b) => poredi(a.name, b.name));
-    sekcije.push({ vrsta: vrstaFoldera(pod.name), naziv: pod.name, stavke: fajlovi.map(stavka) });
-  }
-  if (fajloviUKorenu.length) sekcije.push({ vrsta: "ostalo", naziv: folder.name, stavke: fajloviUKorenu.sort((a, b) => poredi(a.name, b.name)).map(stavka) });
-  sekcije.sort((a, b) => (REDOSLED[a.vrsta] || 9) - (REDOSLED[b.vrsta] || 9));
+  const podfolderi = deca.filter((d) => d.folder && !interni(d.name)).sort((a, b) => poredi(a.name, b.name));
+  const sadrzaj = await Promise.all(podfolderi.map((pod) => svaDeca(env, pod.id)));
+  const sekcije = podfolderi.map((pod, k) => ({
+    vrsta: vrstaFoldera(pod.name),
+    naziv: pod.name,
+    folder: pod.id,
+    stavke: sadrzaj[k].filter((d) => d.file).sort((a, b) => poredi(a.name, b.name)).map(stavka),
+  }));
+  const uKorenu = deca.filter((d) => d.file).sort((a, b) => poredi(a.name, b.name));
+  if (uKorenu.length) sekcije.push({ vrsta: "ostalo", naziv: folder.name, folder: folder.id, stavke: uKorenu.map(stavka) });
+  sekcije.sort((a, b) => (REDOSLED[a.vrsta] || 9) - (REDOSLED[b.vrsta] || 9) || poredi(a.naziv, b.naziv));
 
-  const datumi = sekcije.flatMap((s) => s.stavke.map((x) => x.izmenjen)).concat(folder.lastModifiedDateTime).filter(Boolean).sort();
-  return json({ naziv: folder.name, azurirano: datumi[datumi.length - 1] || null, sekcije });
+  // poslednje ažuriranje = najnoviji fajl u bilo kom podfolderu (ne datum glavnog foldera)
+  const datumi = sekcije.flatMap((s) => s.stavke.map((x) => x.izmenjen)).filter(Boolean).sort();
+  return { naziv: folder.name, azurirano: datumi[datumi.length - 1] || null, webUrl: folder.webUrl, sekcije };
+}
+
+async function osveziProjekat(env, folderId) {
+  try {
+    const p = await ucitajProjekat(env, folderId);
+    await env.DB.prepare(
+      `INSERT INTO kes_projekata (folder_id, podaci, vreme) VALUES (?, ?, ?)
+       ON CONFLICT(folder_id) DO UPDATE SET podaci = excluded.podaci, vreme = excluded.vreme`
+    ).bind(folderId, JSON.stringify(p), Date.now()).run();
+    return p;
+  } catch (e) {
+    if (e instanceof Greska && e.status === 404) await env.DB.prepare("DELETE FROM kes_projekata WHERE folder_id = ?").bind(folderId).run();
+    throw e;
+  }
+}
+
+// spisak iz keša odmah; ako je stariji od nekoliko minuta, osvežava se u pozadini
+async function podaciProjekta(env, ctx, folderId) {
+  const red = await env.DB.prepare("SELECT podaci, vreme FROM kes_projekata WHERE folder_id = ?").bind(folderId).first();
+  if (!red) return osveziProjekat(env, folderId);
+  if (Date.now() - red.vreme > SVEZE_MS) {
+    // obeleži da je osvežavanje krenulo, da ga drugi zahtevi ne pokreću ponovo
+    await env.DB.prepare("UPDATE kes_projekata SET vreme = ? WHERE folder_id = ?").bind(Date.now() - SVEZE_MS + 60000, folderId).run();
+    ctx.waitUntil(osveziProjekat(env, folderId).catch((e) => console.error("Osvežavanje projekta:", e && e.message)));
+  }
+  return JSON.parse(red.podaci);
+}
+
+async function projekat(url, env, ctx) {
+  const folderId = await projekatPoTokenu(env, url.searchParams.get("p"));
+  const p = await podaciProjekta(env, ctx, folderId);
+  // investitor ne dobija ID-jeve foldera ni adresu OneDrive-a
+  return json({ naziv: p.naziv, azurirano: p.azurirano, sekcije: p.sekcije.map(({ folder, ...s }) => s) });
+}
+
+// da li je fajl u folderu projekta ili u nekom njegovom (ne internom) podfolderu
+async function fajlUProjektu(env, id, folderId) {
+  const item = await graphJson(env, `/me/drive/items/${enc(id)}?$select=id,name,file,parentReference`);
+  if (!item || !item.file) return null;
+  const roditelj = item.parentReference && item.parentReference.id;
+  if (roditelj === folderId) return item;
+  if (!roditelj) return null;
+  const r = await graphJson(env, `/me/drive/items/${enc(roditelj)}?$select=name,parentReference`);
+  if (r && !interni(r.name) && r.parentReference && r.parentReference.id === folderId) return item;
+  return null;
+}
+
+async function slicicaSaOneDrivea(env, id, velicina) {
+  for (const v of [velicina, "large"]) {
+    let t = null;
+    try { t = await graphJson(env, `/me/drive/items/${enc(id)}/thumbnails?select=${v}`); } catch (e) {}
+    const adresa = t && t.value && t.value[0] && t.value[0][v] && t.value[0][v].url;
+    if (!adresa) continue;
+    const r = await fetch(adresa);
+    if (r.ok) return r;
+  }
+  return null;
 }
 
 // fajl ili sličica: proverava da fajl pripada projektu, pa ga prosleđuje (uz keš)
-async function fajl(req, url, env, ctx, slicica) {
+async function fajl(url, env, ctx, slicica) {
   const token = url.searchParams.get("p");
   const id = url.searchParams.get("id") || "";
   const v = url.searchParams.get("v") || "0";
   if (!/^[A-Za-z0-9!._-]+$/.test(id)) throw new Greska(400, "Neispravan zahtev.");
+  const velicina = slicica ? VELICINE[url.searchParams.get("s")] || VELICINE.velika : "";
 
   // link se proverava uvek, i pre keša: posle "Novog linka" stari ne daje ni fajlove iz keša
   const folderId = await projekatPoTokenu(env, token);
   const kes = caches.default;
-  const kljucKesa = new Request(`https://kes.skroz/${slicica ? "s" : "f"}/${encodeURIComponent(folderId)}/${id}/${v}`);
+  const kljucKesa = new Request(`https://kes.skroz/${slicica ? "s-" + velicina : "f"}/${enc(folderId)}/${id}/${v}`);
   const izKesa = await kes.match(kljucKesa);
   if (izKesa) return izKesa;
 
-  const item = await graphJson(env, `/me/drive/items/${encodeURIComponent(id)}?$select=id,name,file,parentReference`);
-  if (!item || !item.file) throw new Greska(404, "Fajl ne postoji.");
-  // fajl mora biti u folderu projekta ili u nekom od njegovih podfoldera
-  let roditelj = item.parentReference && item.parentReference.id;
-  let pripada = roditelj === folderId;
-  if (!pripada && roditelj) {
-    const r = await graphJson(env, `/me/drive/items/${encodeURIComponent(roditelj)}?$select=parentReference`);
-    pripada = !!(r && r.parentReference && r.parentReference.id === folderId);
+  // fajl iz spiska projekta ne traži dodatnu proveru na OneDrive-u
+  const p = await podaciProjekta(env, ctx, folderId);
+  let podaci = p.sekcije.flatMap((s) => s.stavke).find((x) => x.id === id);
+  if (!podaci) {
+    const item = await fajlUProjektu(env, id, folderId);
+    if (!item) throw new Greska(404, "Fajl ne postoji.");
+    podaci = { ime: item.name, tip: item.file.mimeType };
   }
-  if (!pripada) throw new Greska(404, "Fajl ne postoji.");
 
   let izvor;
-  let tip = item.file.mimeType || "application/octet-stream";
+  let tip = podaci.tip || "application/octet-stream";
   if (slicica) {
-    const velicina = url.searchParams.get("s") === "mala" ? "medium" : "large";
-    const t = await graphJson(env, `/me/drive/items/${encodeURIComponent(id)}/thumbnails/0/${velicina}`);
-    if (!t || !t.url) throw new Greska(404, "Nema sličice.");
-    izvor = await fetch(t.url);
+    izvor = await slicicaSaOneDrivea(env, id, velicina);
+    if (!izvor) throw new Greska(404, "Nema sličice.");
     tip = izvor.headers.get("Content-Type") || "image/jpeg";
   } else {
-    const r = await graph(env, `/me/drive/items/${encodeURIComponent(id)}/content`, { redirect: "manual" });
+    const r = await graph(env, `/me/drive/items/${enc(id)}/content`, { redirect: "manual" });
     const adresa = r.headers.get("Location");
     izvor = adresa ? await fetch(adresa) : r;
   }
@@ -354,7 +527,7 @@ async function fajl(req, url, env, ctx, slicica) {
     headers: {
       "Content-Type": tip,
       "Cache-Control": "public, max-age=31536000, immutable",
-      "Content-Disposition": `inline; filename*=UTF-8''${encodeURIComponent(item.name)}`,
+      "Content-Disposition": `inline; filename*=UTF-8''${enc(podaci.ime || "fajl")}`,
     },
   });
   ctx.waitUntil(kes.put(kljucKesa, odgovor.clone()));
@@ -363,8 +536,8 @@ async function fajl(req, url, env, ctx, slicica) {
 
 /* ---------- Zoranova stranica za upravljanje ---------- */
 
-async function adminStanje(req, url, env) {
-  proveriAdmina(req, url, env);
+async function adminStanje(req, url, env, ctx) {
+  await proveriAdmina(req, url, env);
   const podeseno = !!(env.MS_KLIJENT && env.MS_TAJNA);
   const povezan = !!(await procitaj(env, "ms_refresh"));
   const odgovor = { podeseno, povezan, nalog: (await procitaj(env, "ms_nalog")) || "", koren: env.KOREN, korenPostoji: false, projekti: [] };
@@ -374,39 +547,43 @@ async function adminStanje(req, url, env) {
   odgovor.korenPostoji = !!koren;
   const postojeci = await env.DB.prepare("SELECT folder_id, token FROM projekti").all();
   const tokeni = new Map((postojeci.results || []).map((r) => [r.folder_id, r.token]));
+  const upiti = [];
   for (const f of folderi) {
     let token = tokeni.get(f.id);
     if (!token) {
       token = nasumicno(22);
-      await env.DB.prepare("INSERT INTO projekti (folder_id, token, naziv, napravljen) VALUES (?, ?, ?, ?)")
-        .bind(f.id, token, f.name, new Date().toISOString()).run();
+      upiti.push(env.DB.prepare("INSERT INTO projekti (folder_id, token, naziv, napravljen) VALUES (?, ?, ?, ?)")
+        .bind(f.id, token, f.name, new Date().toISOString()));
     } else {
-      await env.DB.prepare("UPDATE projekti SET naziv = ? WHERE folder_id = ?").bind(f.name, f.id).run();
+      upiti.push(env.DB.prepare("UPDATE projekti SET naziv = ? WHERE folder_id = ?").bind(f.name, f.id));
     }
-    odgovor.projekti.push({ folder: f.id, naziv: f.name, token, izmenjen: f.lastModifiedDateTime });
+    odgovor.projekti.push({ folder: f.id, naziv: f.name, token, onedrive: f.webUrl || null, izmenjen: null });
   }
-  const pregledi = await env.DB.prepare("SELECT * FROM pregledi").all();
+  if (upiti.length) await env.DB.batch(upiti);
+
+  // izmenjeno = najnoviji fajl u projektu (iz keša spiska fajlova)
+  await Promise.all(odgovor.projekti.map(async (pr) => {
+    try { pr.izmenjen = (await podaciProjekta(env, ctx, pr.folder)).azurirano; } catch (e) {}
+  }));
+
+  const [pregledi, posetioci] = await env.DB.batch([
+    env.DB.prepare("SELECT folder_id, otvaranja, poslednje FROM pregledi"),
+    env.DB.prepare("SELECT folder_id, COUNT(*) AS broj FROM posetioci GROUP BY folder_id"),
+  ]);
   const mapaPregleda = new Map((pregledi.results || []).map((r) => [r.folder_id, r]));
-  const zahtevi = await env.DB.prepare(
-    "SELECT folder_id, SUM(status = 'otvoreno') AS otvoreni, SUM(status = 'reseno') AS reseni FROM oznake GROUP BY folder_id"
-  ).all();
-  const mapaZahteva = new Map((zahtevi.results || []).map((r) => [r.folder_id, r]));
+  const mapaPosetilaca = new Map((posetioci.results || []).map((r) => [r.folder_id, r.broj]));
   for (const pr of odgovor.projekti) {
     const pg = mapaPregleda.get(pr.folder) || {};
-    const zh = mapaZahteva.get(pr.folder) || {};
     pr.otvaranja = pg.otvaranja || 0;
-    pr.prosledjenaOtvaranja = pg.prosledjena_otvaranja || 0;
-    pr.prosledjivanja = pg.prosledjivanja || 0;
+    pr.posetioci = mapaPosetilaca.get(pr.folder) || 0;
     pr.poslednje = pg.poslednje || null;
-    pr.zahteviOtvoreni = zh.otvoreni || 0;
-    pr.zahteviReseni = zh.reseni || 0;
   }
   odgovor.projekti.sort((a, b) => poredi(a.naziv, b.naziv));
   return json(odgovor);
 }
 
 async function adminNoviLink(req, url, env) {
-  proveriAdmina(req, url, env);
+  await proveriAdmina(req, url, env);
   const folder = url.searchParams.get("folder") || "";
   const token = nasumicno(22);
   const r = await env.DB.prepare("UPDATE projekti SET token = ? WHERE folder_id = ?").bind(token, folder).run();
@@ -422,7 +599,7 @@ async function onsiteFolder(env, folderId) {
   const deca = await svaDeca(env, folderId);
   const postojeci = deca.find((d) => d.folder && vrstaFoldera(d.name) === "onsite");
   if (postojeci) return postojeci.id;
-  const r = await graph(env, `/me/drive/items/${encodeURIComponent(folderId)}/children`, {
+  const r = await graph(env, `/me/drive/items/${enc(folderId)}/children`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ name: "ON SITE", folder: {}, "@microsoft.graph.conflictBehavior": "replace" }),
@@ -456,7 +633,7 @@ async function otpremi(req, url, env) {
 
   const roditelj = await onsiteFolder(env, folderId);
   const ime = imeFajla(url.searchParams.get("ime"), tip);
-  const putanja = `/me/drive/items/${encodeURIComponent(roditelj)}:/${encodeURIComponent(ime)}:`;
+  const putanja = `/me/drive/items/${enc(roditelj)}:/${enc(ime)}:`;
 
   if (velicina <= 4 * 1024 * 1024) {
     const r = await graph(env, `${putanja}/content?@microsoft.graph.conflictBehavior=rename`, {
@@ -493,6 +670,8 @@ async function otpremi(req, url, env) {
       }
     }
   }
+  // nova fotografija mora odmah da se vidi: spisak projekta se učitava ponovo
+  await env.DB.prepare("DELETE FROM kes_projekata WHERE folder_id = ?").bind(folderId).run();
   return json({ ok: true, ime });
 }
 
@@ -500,91 +679,21 @@ async function otpremi(req, url, env) {
 
 async function pregled(url, env) {
   const folderId = await projekatPoTokenu(env, url.searchParams.get("p"));
-  const prosledjen = url.searchParams.get("f") === "1" ? 1 : 0;
-  await env.DB.prepare(
-    `INSERT INTO pregledi (folder_id, otvaranja, prosledjena_otvaranja, prosledjivanja, poslednje) VALUES (?, 1, ?, 0, ?)
-     ON CONFLICT(folder_id) DO UPDATE SET otvaranja = otvaranja + 1,
-       prosledjena_otvaranja = prosledjena_otvaranja + excluded.prosledjena_otvaranja, poslednje = excluded.poslednje`
-  ).bind(folderId, prosledjen, new Date().toISOString()).run();
-  return json({ ok: true });
-}
-
-async function prosledjeno(url, env) {
-  const folderId = await projekatPoTokenu(env, url.searchParams.get("p"));
-  await env.DB.prepare(
-    `INSERT INTO pregledi (folder_id, otvaranja, prosledjena_otvaranja, prosledjivanja) VALUES (?, 0, 0, 1)
-     ON CONFLICT(folder_id) DO UPDATE SET prosledjivanja = prosledjivanja + 1`
-  ).bind(folderId).run();
-  return json({ ok: true });
-}
-
-/* ---------- oznake (zahtevi za izmenu) ---------- */
-
-function oznakaZaSajt(r) {
-  return {
-    id: r.id,
-    fajl: r.fajl_id,
-    strana: r.strana,
-    x0: r.x0, y0: r.y0, x1: r.x1, y1: r.y1,
-    tekst: r.tekst,
-    verzija: r.verzija,
-    verzijaDatum: r.verzija_datum,
-    napravljena: r.napravljena,
-    status: r.status,
-    resena: r.resena,
-  };
-}
-
-async function oznakeLista(url, env) {
-  const folderId = await projekatPoTokenu(env, url.searchParams.get("p"));
-  const r = await env.DB.prepare("SELECT * FROM oznake WHERE folder_id = ? ORDER BY id").bind(folderId).all();
-  return json({ oznake: (r.results || []).map(oznakaZaSajt) });
-}
-
-const broj01 = (v) => Math.min(1, Math.max(0, Number(v) || 0));
-
-async function oznakaNova(req, url, env) {
-  const folderId = await projekatPoTokenu(env, url.searchParams.get("p"));
-  let d;
-  try { d = await req.json(); } catch (e) { throw new Greska(400, "Neispravan zahtev."); }
-  const tekst = String(d.tekst || "").trim().slice(0, 1500);
-  if (!tekst) throw new Greska(400, "Upišite šta treba promeniti.");
-  if (!/^[A-Za-z0-9!._-]+$/.test(String(d.fajl || ""))) throw new Greska(400, "Neispravan zahtev.");
-  const [x0, x1] = [broj01(d.x0), broj01(d.x1)].sort((a, b) => a - b);
-  const [y0, y1] = [broj01(d.y0), broj01(d.y1)].sort((a, b) => a - b);
-  const kljuc = nasumicno(24);
   const sada = new Date().toISOString();
-  const r = await env.DB.prepare(
-    `INSERT INTO oznake (folder_id, fajl_id, fajl_ime, strana, x0, y0, x1, y1, tekst, verzija, verzija_datum, napravljena, status, kljuc)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'otvoreno', ?)`
-  ).bind(folderId, d.fajl, String(d.ime || "").slice(0, 200), Math.max(0, parseInt(d.strana, 10) || 0), x0, y0, x1, y1,
-    tekst, String(d.v || "").slice(0, 40), String(d.izmenjen || "").slice(0, 40), sada, kljuc).run();
-  const id = r.meta && r.meta.last_row_id;
-  const red = await env.DB.prepare("SELECT * FROM oznake WHERE id = ?").bind(id).first();
-  return json({ oznaka: oznakaZaSajt(red), kljuc });
-}
-
-async function oznakaStatus(req, url, env) {
-  proveriAdmina(req, url, env);
-  const folderId = await projekatPoTokenu(env, url.searchParams.get("p"));
-  const id = parseInt(url.searchParams.get("id"), 10);
-  const status = url.searchParams.get("status") === "reseno" ? "reseno" : "otvoreno";
-  const resena = status === "reseno" ? new Date().toISOString() : null;
-  const r = await env.DB.prepare("UPDATE oznake SET status = ?, resena = ? WHERE id = ? AND folder_id = ?")
-    .bind(status, resena, id, folderId).run();
-  if (!r.meta || !r.meta.changes) throw new Greska(404, "Oznaka ne postoji.");
-  const red = await env.DB.prepare("SELECT * FROM oznake WHERE id = ?").bind(id).first();
-  return json({ oznaka: oznakaZaSajt(red) });
-}
-
-async function oznakaObrisi(req, url, env) {
-  const folderId = await projekatPoTokenu(env, url.searchParams.get("p"));
-  const id = parseInt(url.searchParams.get("id"), 10);
-  const red = await env.DB.prepare("SELECT kljuc, status FROM oznake WHERE id = ? AND folder_id = ?").bind(id, folderId).first();
-  if (!red) throw new Greska(404, "Oznaka ne postoji.");
-  const admin = jeAdmin(req, url, env);
-  const autor = (url.searchParams.get("kljuc") || "") === red.kljuc && red.status === "otvoreno";
-  if (!admin && !autor) throw new Greska(403, "Ovu oznaku ne možete da obrišete.");
-  await env.DB.prepare("DELETE FROM oznake WHERE id = ?").bind(id).run();
+  const uredjaj = url.searchParams.get("u") || "";
+  const upiti = [
+    env.DB.prepare(
+      `INSERT INTO pregledi (folder_id, otvaranja, poslednje) VALUES (?, 1, ?)
+       ON CONFLICT(folder_id) DO UPDATE SET otvaranja = otvaranja + 1, poslednje = excluded.poslednje`
+    ).bind(folderId, sada),
+  ];
+  // svaki uređaj (anonimna oznaka iz pregledača) se broji kao jedan posetilac
+  if (/^[A-Za-z0-9-]{8,64}$/.test(uredjaj)) {
+    upiti.push(env.DB.prepare(
+      `INSERT INTO posetioci (folder_id, uredjaj, prvi, poslednji) VALUES (?, ?, ?, ?)
+       ON CONFLICT(folder_id, uredjaj) DO UPDATE SET poslednji = excluded.poslednji`
+    ).bind(folderId, uredjaj, sada, sada));
+  }
+  await env.DB.batch(upiti);
   return json({ ok: true });
 }

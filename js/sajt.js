@@ -20,6 +20,9 @@
     pano: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><ellipse cx="12" cy="12" rx="10" ry="4.2"/><path d="M12 2c3 2.6 3 17.4 0 20M12 2c-3 2.6-3 17.4 0 20"/></svg>',
     poredi: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><path d="M9 6 3 12l6 6M15 6l6 6-6 6"/></svg>',
     ruka: '<svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 26V11.5a3 3 0 0 1 6 0V24"/><path d="M25 22.5v-2a3 3 0 0 1 6 0V25"/><path d="M31 23a3 3 0 0 1 6 0v6.5C37 37 32 42 25.5 42h-1c-4.4 0-7.2-1.7-9.6-4.6L9.6 31a3 3 0 0 1 4.3-4.2L19 31"/><path d="M6 12h7M8.5 9.5 6 12l2.5 2.5M42 12h-7m4.5-2.5L42 12l-2.5 2.5"/></svg>',
+    viber: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><path d="M12 3c-5 0-8 2.6-8 7.4 0 2.7 1 4.6 2.6 5.8V21l3-2.6c.8.2 1.6.3 2.4.3 5 0 8-2.6 8-7.3S17 3 12 3Z"/><path d="M9.5 8.5c.5 2.5 2.4 4.6 5 5.4"/></svg>',
+    whatsapp: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><path d="M4 20l1.2-4A8 8 0 1 1 8 18.8Z"/><path d="M9 8.5c0 3.5 3 6.5 6.5 6.5l1-1.6-2-1-1 1a4 4 0 0 1-2.5-2.5l1-1-1-2Z"/></svg>',
+    kljuc: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><circle cx="8" cy="15" r="4"/><path d="m11 12 8-8M16 7l2.5 2.5M18.5 4.5 21 7"/></svg>',
   };
 
   const nadjiRad = (id) => S.radovi.find((r) => r.id === id);
@@ -50,6 +53,9 @@
         k.email && `<a href="mailto:${esc(k.email)}">${esc(k.email)}</a>`,
         k.instagram && `<a href="${esc(k.instagram)}" target="_blank" rel="noopener">Instagram</a>`,
         `<a href="#vrh" data-na-vrh>${T("podnozje.naVrh")}</a>`,
+        // diskretan ulaz na Zoranovu stranicu za upravljanje
+        strana !== "investitor" && strana !== "admin" &&
+          `<a class="podnozje__prijava" href="${saJezikom("admin.html")}" aria-label="${T("podnozje.prijava")}" title="${T("podnozje.prijava")}">${IKONA.kljuc}</a>`,
       ].filter(Boolean).join("");
     }
   }
@@ -352,6 +358,14 @@
     $(".kontakt__stavke").innerHTML = stavke
       .map(([naziv, html], i) => `<div class="kontakt__stavka" data-pojavi style="--kasni:${i * 0.08}s"><span>${naziv}</span>${html}</div>`)
       .join("");
+    // poruka na isti broj telefona: Viber i WhatsApp
+    const poruke = $(".kontakt__poruke");
+    if (poruke && k.telefon) {
+      const broj = k.telefon.replace(/[^\d+]/g, "");
+      poruke.innerHTML = `
+        <a class="dugme dugme--tiho kontakt__poruka kontakt__poruka--viber" href="viber://chat?number=${encodeURIComponent(broj)}" aria-label="${T("kontakt.viber")}">${IKONA.viber}<span>Viber</span></a>
+        <a class="dugme dugme--tiho kontakt__poruka kontakt__poruka--whatsapp" href="https://wa.me/${broj.replace(/^\+/, "")}" target="_blank" rel="noopener" aria-label="${T("kontakt.whatsapp")}">${IKONA.whatsapp}<span>WhatsApp</span></a>`;
+    } else if (poruke) poruke.remove();
     const f = S.firma;
     const firma = $(".kontakt__firma");
     if (f && f.naziv) {
@@ -462,7 +476,6 @@
           <div class="sekcija__glava">
             <span class="oznaka" data-pojavi>${T("rad.transformacija")}</span>
             <h2 class="naslov-sekcije" data-reci>${T("rad.preIPosle")}</h2>
-            <p class="uvod" data-pojavi>${T("rad.preIPosleUvod")}</p>
           </div>
           <div class="pre-posle" data-pojavi>
             <img src="${esc(pp.posle)}" alt="${esc(naslov)}, ${T("rad.posle")}" loading="lazy">
@@ -481,12 +494,11 @@
           <div class="sekcija__glava">
             <span class="oznaka" data-pojavi>${T("rad.galerija")}</span>
             <h2 class="naslov-sekcije" data-reci>${T("rad.fotografije")}</h2>
-            <p class="uvod" data-pojavi>${T("rad.galerijaUvod")}</p>
           </div>
           <div class="galerija">
             ${slike.map((s, i) => `
               <button class="galerija__stavka" type="button" data-pojavi="slika" data-indeks="${i}" style="--kasni:${(i % 3 === 2 ? 0.12 : 0)}s" aria-label="${T("rad.uvecaj")} ${i + 1}">
-                <span class="otkrij" style="display:block;width:100%;height:100%"><img src="${esc(s)}" alt="${esc(naslov)}, ${T("rad.slika")} ${i + 1}" loading="lazy"></span>
+                <span class="otkrij" style="display:block;width:100%;height:100%"><img src="${esc(s)}" alt="${esc(naslov)}, ${T("rad.slika")} ${i + 1}" loading="lazy" draggable="false"></span>
               </button>`).join("")}
           </div>
         </div>
@@ -498,7 +510,6 @@
           <div class="sekcija__glava">
             <span class="oznaka" data-pojavi>${T("rad.panoOznaka")}</span>
             <h2 class="naslov-sekcije" data-reci>${T("rad.panoNaslov")}</h2>
-            <p class="uvod" data-pojavi>${T("rad.panoUvod")} ${panorame.length > 1 ? T("rad.panoSobe") : ""}</p>
           </div>
           <div class="pano" data-pojavi>
             <div class="pano__pregledac" id="pano-pregledac"></div>
@@ -576,6 +587,151 @@
     }, { passive: true });
   }
 
+  /* Uvećavanje: točkić miša, širenje sa dva prsta, dvoklik ili dvostruki dodir.
+     Uvećana slika se pomera prevlačenjem; neuvećana se prevlačenjem lista (prevuci). */
+  function zumiranje(scena, meta, { prevuci, max = 5 } = {}) {
+    let s = 1, tx = 0, ty = 0;
+    const tacke = new Map();
+    let prosla = null;   // prethodni položaj prstiju
+    let pocetak = null;  // početak poteza jednim prstom: [x, y]
+    let pomereno = false;
+    let potisniKlik = false;
+    let dodir = { t: 0, x: 0, y: 0 };
+
+    const uvecano = () => s > 1.001;
+    // središte elementa bez uvećanja (offset ne zavisi od transform-a)
+    const centar0 = (el) => {
+      const r = scena.getBoundingClientRect();
+      return [r.left + el.offsetLeft + el.offsetWidth / 2, r.top + el.offsetTop + el.offsetHeight / 2];
+    };
+    const ogranici = () => {
+      const el = meta();
+      if (!el || !uvecano()) { s = 1; tx = 0; ty = 0; return; }
+      const r = scena.getBoundingClientRect();
+      const [x0, y0] = centar0(el);
+      const w = el.offsetWidth * s, h = el.offsetHeight * s;
+      tx = w <= r.width ? 0 : Math.min(r.left + w / 2 - x0, Math.max(r.right - w / 2 - x0, tx));
+      ty = h <= r.height ? 0 : Math.min(r.top + h / 2 - y0, Math.max(r.bottom - h / 2 - y0, ty));
+    };
+    const primeni = (glatko) => {
+      const el = meta();
+      if (!el) return;
+      el.style.transition = glatko ? "transform 0.35s var(--ease)" : "none";
+      el.style.transform = uvecano() ? `translate3d(${tx}px, ${ty}px, 0) scale(${s})` : "none";
+      scena.classList.toggle("je-uvecano", uvecano());
+    };
+    const zumirajNa = (novo, px, py) => {
+      const el = meta();
+      if (!el) return;
+      novo = Math.min(max, Math.max(1, novo));
+      const [x0, y0] = centar0(el);
+      const k = novo / s;
+      tx += (1 - k) * (px - (x0 + tx));
+      ty += (1 - k) * (py - (y0 + ty));
+      s = novo;
+      ogranici();
+    };
+    const prebaci = (x, y) => {
+      if (uvecano()) { s = 1; tx = 0; ty = 0; } else zumirajNa(2.5, x, y);
+      primeni(true);
+    };
+    const sredina = () => {
+      const p = [...tacke.values()];
+      if (p.length < 2) return { x: p[0][0], y: p[0][1], d: 0 };
+      return { x: (p[0][0] + p[1][0]) / 2, y: (p[0][1] + p[1][1]) / 2, d: Math.hypot(p[0][0] - p[1][0], p[0][1] - p[1][1]) };
+    };
+
+    scena.addEventListener("wheel", (e) => {
+      if (!meta()) return;
+      e.preventDefault();
+      const brzina = e.deltaMode === 1 ? 0.06 : e.deltaMode === 2 ? 1 : 0.0022;
+      zumirajNa(s * Math.exp(-e.deltaY * brzina), e.clientX, e.clientY);
+      primeni(false);
+    }, { passive: false });
+
+    scena.addEventListener("pointerdown", (e) => {
+      if (e.button > 0 || e.target.closest("button, a")) return;
+      tacke.set(e.pointerId, [e.clientX, e.clientY]);
+      prosla = sredina();
+      if (tacke.size === 1) {
+        pocetak = [e.clientX, e.clientY];
+        pomereno = false;
+      } else pocetak = null; // dva prsta: širenje, ne listanje
+    });
+    scena.addEventListener("pointermove", (e) => {
+      if (!tacke.has(e.pointerId)) return;
+      tacke.set(e.pointerId, [e.clientX, e.clientY]);
+      const sad = sredina();
+      if (!pocetak || Math.hypot(e.clientX - pocetak[0], e.clientY - pocetak[1]) > 8) pomereno = true;
+      // prst se "hvata" tek kad potez krene (običan dodir zadržava normalan klik)
+      if (pomereno && !scena.hasPointerCapture(e.pointerId)) {
+        try { scena.setPointerCapture(e.pointerId); } catch (g) {}
+      }
+      if (tacke.size >= 2 && prosla.d) {
+        zumirajNa(s * (sad.d / prosla.d), sad.x, sad.y);
+        tx += sad.x - prosla.x;
+        ty += sad.y - prosla.y;
+        ogranici();
+        primeni(false);
+      } else if (tacke.size === 1 && uvecano()) {
+        tx += sad.x - prosla.x;
+        ty += sad.y - prosla.y;
+        ogranici();
+        primeni(false);
+      }
+      prosla = sad;
+    });
+    const kraj = (e) => {
+      if (!tacke.has(e.pointerId)) return;
+      tacke.delete(e.pointerId);
+      if (tacke.size) { prosla = sredina(); return; } // ostao je jedan prst: nastavlja pomeranje
+      if (pomereno) potisniKlik = true;
+      if (pocetak && e.type === "pointerup") {
+        const dx = e.clientX - pocetak[0], dy = e.clientY - pocetak[1];
+        if (!uvecano() && prevuci && Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.2) prevuci(dx < 0 ? 1 : -1);
+        else if (!pomereno && e.pointerType !== "mouse") {
+          // dvostruki dodir prstom
+          const sada = Date.now();
+          if (sada - dodir.t < 320 && Math.hypot(e.clientX - dodir.x, e.clientY - dodir.y) < 30) {
+            prebaci(e.clientX, e.clientY);
+            dodir = { t: 0, x: 0, y: 0, prebaceno: sada };
+            potisniKlik = true;
+          } else dodir = { t: sada, x: e.clientX, y: e.clientY, prebaceno: dodir.prebaceno };
+        }
+      }
+      pocetak = null;
+    };
+    scena.addEventListener("pointerup", kraj);
+    scena.addEventListener("pointercancel", kraj);
+    scena.addEventListener("dblclick", (e) => {
+      if (e.target.closest("button, a") || Date.now() - (dodir.prebaceno || 0) < 600) return;
+      e.preventDefault();
+      prebaci(e.clientX, e.clientY);
+    });
+    // posle pomeranja ili dvostrukog dodira klik ne zatvara pregled
+    scena.addEventListener("click", (e) => {
+      if (!potisniKlik) return;
+      potisniKlik = false;
+      e.stopImmediatePropagation();
+      e.preventDefault();
+    }, true);
+
+    return {
+      reset() {
+        s = 1; tx = 0; ty = 0;
+        tacke.clear();
+        const el = meta();
+        if (el) { el.style.transition = ""; el.style.transform = ""; }
+        scena.classList.remove("je-uvecano");
+      },
+      uvecaj(faktor) {
+        const r = scena.getBoundingClientRect();
+        zumirajNa(s * faktor, r.left + r.width / 2, r.top + r.height / 2);
+        primeni(true);
+      },
+    };
+  }
+
   function lightbox(slike, naslov, koren = document) {
     const lb = document.createElement("div");
     lb.className = "lightbox";
@@ -586,7 +742,7 @@
       <div class="lightbox__vrh"><span class="lightbox__brojac"></span>
         <button class="lightbox__zatvori" type="button">${T("lightbox.zatvori")} <i></i></button></div>
       <div class="lightbox__scena">
-        <img alt="">
+        <img alt="" draggable="false">
         ${slike.length > 1 ? `<button class="lightbox__strelica lightbox__strelica--levo" type="button" aria-label="${T("lightbox.prethodna")}">${IKONA.levo}</button>
         <button class="lightbox__strelica lightbox__strelica--desno" type="button" aria-label="${T("lightbox.sledeca")}">${IKONA.desno}</button>` : ""}
       </div>
@@ -594,13 +750,17 @@
     document.body.append(lb);
 
     const img = $("img", lb);
+    const scena = $(".lightbox__scena", lb);
     const brojac = $(".lightbox__brojac", lb);
     let i = 0;
     let poslednjiFokus;
+    let preOtvaranja = "";
+    const zum = zumiranje(scena, () => img, { prevuci: (smer) => slike.length > 1 && prikazi(i + smer) });
 
     const prikazi = (n, odmah) => {
+      zum.reset();
       i = (n + slike.length) % slike.length;
-      brojac.textContent = `${broj(i)} / ${broj(slike.length - 1)}`;
+      brojac.textContent = slike.length > 1 ? `${broj(i)} / ${broj(slike.length - 1)}` : "";
       if (odmah) {
         img.src = slike[i];
         img.alt = `${naslov}, ${T("rad.slika")} ${i + 1}`;
@@ -618,40 +778,49 @@
       poslednjiFokus = document.activeElement;
       prikazi(n, true);
       lb.classList.add("otvoren");
+      preOtvaranja = document.documentElement.style.overflow;
       document.documentElement.style.overflow = "hidden";
       $(".lightbox__zatvori", lb).focus();
     };
     const zatvori = () => {
+      if (!lb.classList.contains("otvoren")) return;
       lb.classList.remove("otvoren");
-      document.documentElement.style.overflow = "";
+      zum.reset();
+      document.documentElement.style.overflow = preOtvaranja;
       poslednjiFokus && poslednjiFokus.focus();
     };
 
-    $$(".galerija__stavka", koren).forEach((b) => b.addEventListener("click", () => otvori(Number(b.dataset.indeks))));
+    if (koren) $$(".galerija__stavka", koren).forEach((b) => b.addEventListener("click", () => otvori(Number(b.dataset.indeks))));
     $(".lightbox__zatvori", lb).addEventListener("click", zatvori);
     $(".lightbox__strelica--levo", lb)?.addEventListener("click", () => prikazi(i - 1));
     $(".lightbox__strelica--desno", lb)?.addEventListener("click", () => prikazi(i + 1));
-    $(".lightbox__scena", lb).addEventListener("click", (e) => e.target === e.currentTarget && zatvori());
-    addEventListener("keydown", (e) => {
+    scena.addEventListener("click", (e) => e.target === e.currentTarget && zatvori());
+    const tastatura = (e) => {
       if (!lb.classList.contains("otvoren")) return;
-      if (e.key === "Escape") zatvori();
-      if (e.key === "ArrowLeft") prikazi(i - 1);
-      if (e.key === "ArrowRight") prikazi(i + 1);
-    });
-    let x0 = null;
-    lb.addEventListener("touchstart", (e) => (x0 = e.touches[0].clientX), { passive: true });
-    lb.addEventListener("touchend", (e) => {
-      if (x0 === null) return;
-      const dx = e.changedTouches[0].clientX - x0;
-      if (Math.abs(dx) > 50) prikazi(i + (dx < 0 ? 1 : -1));
-      x0 = null;
-    });
+      if (e.key === "Escape") { e.preventDefault(); zatvori(); }
+      else if (e.key === "ArrowLeft") prikazi(i - 1);
+      else if (e.key === "ArrowRight") prikazi(i + 1);
+      else if (e.key === "+" || e.key === "=") zum.uvecaj(1.5);
+      else if (e.key === "-") zum.uvecaj(1 / 1.5);
+    };
+    addEventListener("keydown", tastatura);
+
+    return {
+      otvori,
+      zatvori,
+      otvoren: () => lb.classList.contains("otvoren"),
+      unisti() {
+        zatvori();
+        removeEventListener("keydown", tastatura);
+        lb.remove();
+      },
+    };
   }
 
   /* ---------- Pokretanje ---------- */
 
   // pomoćne funkcije za investitorsku stranicu (js/investitor.js)
-  window.SKROZ_UI = { $, $$, esc, IKONA, broj, pojavi, lightbox, celeSlike, uvodnik, paralaksa, smanjenPokret };
+  window.SKROZ_UI = { $, $$, esc, IKONA, broj, pojavi, lightbox, zumiranje, celeSlike, uvodnik, paralaksa, smanjenPokret };
 
   popuniZajednicko();
   zaglavlje();

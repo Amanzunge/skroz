@@ -168,7 +168,7 @@ window.SKROZ = {
       naslovna: "slike/radovi/mi-amigo/naslovna.jpg",
       opis: [
         "Idejno rešenje i vizuelna razrada enterijera ugostiteljskog prostora.",
-        "Koncept spaja tradiciju domaće kuhinje sa modernim organizacionim zahtevima, pruživši topao i vizuelno upečatljiv prostor u kom se spajaju praktična izvedba, optimalna iskorišćenost kvadrature i udobnost za posetioce.",
+        "Koncept spaja tradiciju domaće kuhinje sa modernim organizacionim zahtevima, pružajući topao i vizuelno upečatljiv prostor u kom se spajaju praktična izvedba, optimalna iskorišćenost kvadrature i udobnost za posetioce.",
       ],
       opis_en: [
         "Concept design and visual development of a restaurant interior.",
